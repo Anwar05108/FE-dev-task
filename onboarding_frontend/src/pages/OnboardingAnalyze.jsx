@@ -6,7 +6,7 @@ import ProgressBar from '../components/onboarding/ProgressBar';
 import { Button } from '@/components/ui/button';
 
 
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL;
+const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:8000";
 
 
 export default function OnboardingAnalyze() {
@@ -48,13 +48,23 @@ export default function OnboardingAnalyze() {
       credentials: 'include',
       body: JSON.stringify(getStartedRequest),
     })
-      .then((res) => {
+      .then(async (res) => {
         if (!res.ok) {
           throw new Error(
             'Failed to fetch business logic from /api/v1/business-logic/get-started'
           );
         }
-        return res.json();
+        
+        const text = await res.text();
+        if (!text) {
+          throw new Error('Empty response from server');
+        }
+        
+        try {
+          return JSON.parse(text);
+        } catch (parseError) {
+          throw new Error('Invalid response format from server');
+        }
       })
       .then((data) => {
         setLocalStorageWithExpiry('businessLogic', data, 30); // 30 minutes expiry

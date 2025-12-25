@@ -10,7 +10,7 @@ import OTPVerification from '@/components/onboarding/OTPVerification';
 import { Textarea } from '@/components/ui/textarea';
 
 
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL;
+const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:8000";
 
 
 export default function Onboarding() {
@@ -31,9 +31,12 @@ export default function Onboarding() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showOTP, setShowOTP] = useState(false);
   const [onboardingId, setOnboardingId] = useState(() => getLocalStorageWithExpiry('onboardingId'));
+  const [sessionError, setSessionError] = useState(null);
+  const [isInitializingSession, setIsInitializingSession] = useState(false);
 
   const saveOnboardingId = (value) => {
     setOnboardingId(value);
+    setSessionError(null); // Clear any previous session errors
     // 30 minutes expiry
     setLocalStorageWithExpiry('onboardingId', value, 30);
   }
@@ -44,28 +47,76 @@ export default function Onboarding() {
     setLocalStorageWithExpiry('onboardingFormData', {...data, password: ''}, 30);
   }
 
-  useEffect(() => {
+  const startSession = async () => {
     if (!!onboardingId) {
-      return
+      return { success: true, onboardingId: onboardingId };
     }
-    const startSession = () => {
-      fetch(`${BACKEND_URL}/api/v1/session/start`, {
+    
+    setIsInitializingSession(true);
+    setSessionError(null);
+    
+    try {
+      const response = await fetch(`${BACKEND_URL}/api/v1/session/start`, {
         method: 'POST',
         credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
         },
-      })
-      .then(response => response.json())
-      .then(data => {
-        console.log('Session started:', data);
-        saveOnboardingId(data.onboarding_id);
-      })
-      .catch((error) => {
-        console.error('Error starting session:', error);
       });
+
+      if (!response.ok) {
+        throw new Error(`Session start failed with status: ${response.status}`);
+      }
+
+      const text = await response.text();
+      if (!text) {
+        throw new Error('Empty response from server');
+      }
+
+      const data = JSON.parse(text);
+      console.log('Session started:', data);
+      const newOnboardingId = data.onboarding_id;
+      saveOnboardingId(newOnboardingId);
+      setIsInitializingSession(false);
+      return { success: true, onboardingId: newOnboardingId };
+    } catch (error) {
+      console.error('Error starting session:', error);
+      setIsInitializingSession(false);
+      
+      // Detect backend connectivity issues (network errors, CORS, server not reachable)
+      // When backend is down, fetch typically throws TypeError with various messages
+      const errorMessage = error.message || '';
+      const errorName = error.name || '';
+      const errorString = error.toString() || '';
+      
+      const isNetworkError = 
+        errorName === 'TypeError' || 
+        errorName === 'NetworkError' ||
+        errorMessage.includes('Failed to fetch') || 
+        errorMessage.includes('NetworkError') ||
+        errorMessage.includes('Network request failed') ||
+        errorMessage.includes('fetch') ||
+        errorMessage.includes('ERR_INTERNET_DISCONNECTED') ||
+        errorMessage.includes('ERR_CONNECTION_REFUSED') ||
+        errorMessage.includes('ERR_NAME_NOT_RESOLVED') ||
+        errorString.includes('Failed to fetch') ||
+        errorString.includes('NetworkError') ||
+        // Check if it's a generic TypeError which often indicates network issues
+        (errorName === 'TypeError' && !errorMessage.includes('JSON') && !errorMessage.includes('parse'));
+      
+      if (isNetworkError) {
+        setSessionError('backend_connectivity');
+        return { success: false, errorType: 'backend_connectivity' };
+      } else {
+        setSessionError('session_failed');
+        return { success: false, errorType: 'session_failed' };
+      }
     }
+  };
+
+  useEffect(() => {
     startSession();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const validateForm = () => {
@@ -126,11 +177,23 @@ export default function Onboarding() {
         body: formData,
       });
 
-      const data = await response.json();
+      const text = await response.text();
+      let data;
+      
+      if (text) {
+        try {
+          data = JSON.parse(text);
+        } catch (parseError) {
+          throw new Error('Invalid response format from server');
+        }
+      } else {
+        data = {};
+      }
+
       console.log('CSV Upload Result:', data);
 
       if (!response.ok) {
-        throw new Error(data.detail || 'Failed to upload file');
+        throw new Error(data.detail || data.message || 'Failed to upload file');
       }
 
       return data;
@@ -143,6 +206,54 @@ export default function Onboarding() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!validateForm()) return;
+
+    // If session hasn't been initialized, try to start it first
+    let currentOnboardingId = onboardingId;
+    if (!currentOnboardingId) {
+      // Check if we already know it's a backend connectivity issue
+      if (sessionError === 'backend_connectivity') {
+        setErrors({ submit: 'Unable to connect to the server. Please check if the backend service is running and try again.' });
+        return;
+      }
+      
+      // Try to initialize session one more time before showing error
+      if (!isInitializingSession) {
+        const result = await startSession();
+        
+        // Check the result immediately after the async call
+        if (result && result.success && result.onboardingId) {
+          // Session initialized successfully, use the returned onboardingId
+          currentOnboardingId = result.onboardingId;
+          // Continue with form submission below
+        } else {
+          // Check if it's a backend connectivity issue
+          if (result && result.errorType === 'backend_connectivity') {
+            setErrors({ submit: 'Unable to connect to the server. Please check if the backend service is running and try again.' });
+            return;
+          }
+          
+          // If session initialization failed for other reasons
+          if (result && result.errorType === 'session_failed') {
+            setErrors({ submit: 'Session initialization failed. Please refresh the page and try again.' });
+            return;
+          }
+          
+          // Fallback: check sessionError state as well
+          if (sessionError === 'backend_connectivity') {
+            setErrors({ submit: 'Unable to connect to the server. Please check if the backend service is running and try again.' });
+          } else {
+            setErrors({ submit: 'Session initialization failed. Please refresh the page and try again.' });
+          }
+          return;
+        }
+      } else {
+        setErrors({ submit: 'Initializing session... Please wait.' });
+        return;
+      }
+    }
+    
+    // Use currentOnboardingId (either from state or from the just-initialized session)
+    const effectiveOnboardingId = currentOnboardingId || onboardingId;
 
     setIsSubmitting(true);
 
@@ -172,7 +283,7 @@ export default function Onboarding() {
       }
 
       // User verification - send OTP
-      const response = await fetch(`${BACKEND_URL}/api/v1/user-verification/send-otp`, {
+      const response = await fetch(`${BACKEND_URL}/api/v1/user-verification/send-otp?onboardingId=${effectiveOnboardingId}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -181,7 +292,6 @@ export default function Onboarding() {
         body: JSON.stringify({ email: formData.email }),
       });
 
-      const data = await response.json();
       if (response.status === 401) {
         console.log("Session expired. Starting a new session.");
         localStorage.removeItem('onboardingId');
@@ -189,12 +299,45 @@ export default function Onboarding() {
         return;
       }
 
-      if (response.status === 400) {
-        throw new Error("Email already in use. Please use a different email.");
+      const text = await response.text();
+      let data;
+      
+      if (text) {
+        try {
+          data = JSON.parse(text);
+        } catch (parseError) {
+          if (response.status === 400) {
+            throw new Error("Email already in use. Please use a different email.");
+          }
+          throw new Error('Invalid response format from server. Please try again.');
+        }
+      } else {
+        // Empty response body
+        if (!response.ok) {
+          throw new Error('Failed to send OTP. Please try again.');
+        }
+        // Empty response with 200 OK is invalid per API contract
+        throw new Error('Invalid response from server. Please try again.');
       }
 
+      // Handle 400 Bad Request (e.g., email already in use)
+      if (response.status === 400) {
+        throw new Error(data.message || data.detail || "Email already in use. Please use a different email.");
+      }
+
+      // Handle non-OK status codes
       if (!response.ok) {
-        throw new Error(data.detail || 'Failed to send OTP. Please try again.');
+        throw new Error(data.message || data.detail || `Failed to send OTP (${response.status}). Please try again.`);
+      }
+
+      // Validate successful response structure per API contract: { success, message }
+      if (response.ok && data.success === false) {
+        throw new Error(data.message || data.detail || 'Failed to send OTP. Please try again.');
+      }
+
+      // If response is OK but doesn't have expected structure, log warning but proceed
+      if (response.ok && data.success !== true && data.success !== undefined) {
+        console.warn('Unexpected response format from send-otp API:', data);
       }
 
       console.log('OTP sent successfully');
@@ -210,7 +353,7 @@ export default function Onboarding() {
 
   const handleOTPVerify = async (code) => {
     try {
-      const response = await fetch(`${BACKEND_URL}/api/v1/user-verification/verify-otp`, {
+      const response = await fetch(`${BACKEND_URL}/api/v1/user-verification/verify-otp?onboardingId=${onboardingId}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -219,7 +362,18 @@ export default function Onboarding() {
         body: JSON.stringify({ email: formData.email, otp: code }),
       });
 
-      const data = await response.json();
+      const text = await response.text();
+      let data;
+      
+      if (text) {
+        try {
+          data = JSON.parse(text);
+        } catch (parseError) {
+          throw new Error('Invalid response format from server. Please try again.');
+        }
+      } else {
+        throw new Error('Empty response from server. Please try again.');
+      }
       
       if (!data.success) {
         throw new Error(data.message || 'OTP verification failed');
@@ -285,6 +439,13 @@ export default function Onboarding() {
             <p className="text-gray-600 mb-10">
               This will be the first brand you'll track on elelem — you can add more later.
             </p>
+
+            {sessionError === 'backend_connectivity' && (
+              <div className="bg-yellow-50 border border-yellow-200 text-yellow-800 p-4 rounded-lg mb-6">
+                <p className="font-semibold mb-1">Backend Service Unavailable</p>
+                <p className="text-sm">Unable to connect to the backend server. Please ensure the backend service is running.</p>
+              </div>
+            )}
 
             <form onSubmit={handleSubmit} className="space-y-7">
               <div className="space-y-3">

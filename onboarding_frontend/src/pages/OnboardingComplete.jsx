@@ -5,7 +5,7 @@ import { getLocalStorageWithExpiry } from '@/utils';
 import { CheckCircle2, Sparkles, TrendingUp, Eye, Target, Search, BarChart3, Clock } from 'lucide-react';
 
 
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL;
+const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:8000";
 
 
 export default function OnboardingComplete() {
@@ -38,13 +38,23 @@ export default function OnboardingComplete() {
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
     })
-      .then((res) => {
+      .then(async (res) => {
         if (!res.ok) {
           throw new Error(
             'Failed to complete onboarding at /api/v1/complete-onboarding'
           );
         }
-        return res.json();
+        
+        const text = await res.text();
+        if (!text) {
+          return {};
+        }
+        
+        try {
+          return JSON.parse(text);
+        } catch (parseError) {
+          throw new Error('Invalid response format from server');
+        }
       })
       .then((data) => {
         if (data.success === false) {
