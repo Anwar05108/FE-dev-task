@@ -8,7 +8,7 @@ import { ArrowRight, Plus, Building2, ArrowLeft } from 'lucide-react';
 import CompetitorCard from '../components/onboarding/CompetitorCard';
 
 
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL;
+const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:8000";
 
 
 export default function OnboardingCompetitors() {
@@ -86,18 +86,28 @@ export default function OnboardingCompetitors() {
   const confirmBusinessLogicUpdate = () => {
     setLoading(true);
     fetch(`${BACKEND_URL}/api/v1/business-logic/confirm?onboardingId=${onboardingId}`, {
-      method: 'PUT',
+      method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
       body: JSON.stringify({ own_brand: ownBrand, competitor_brands: competitors }),
     })
-      .then((res) => {
+      .then(async (res) => {
         if (!res.ok) {
           throw new Error(
             'Failed to confirm business logic at /api/v1/business-logic/confirm'
           );
         }
-        return res.json();
+        
+        const text = await res.text();
+        if (!text) {
+          return {};
+        }
+        
+        try {
+          return JSON.parse(text);
+        } catch (parseError) {
+          throw new Error('Invalid response format from server');
+        }
       })
       .then((data) => {
         if (data.success === false) {
